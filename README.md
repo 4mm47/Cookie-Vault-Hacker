@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍪 Cookie Vault
+# 🍪 Cookie Vault Hacker
 
 ### Session Inspector & Exporter for Chrome
 
