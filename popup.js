@@ -7,6 +7,8 @@
 //     XSSed, which the previous popup.js did with its status line.
 //   * Everything long-running shows a busy state and reports through the single
 //     aria-live status region.
+//   * Output-affecting preference changes invalidate the last payload so the
+//     preview can never show data that no longer matches the current settings.
 
 'use strict';
 
@@ -160,10 +162,20 @@ function showToast(message, kind) {
 
 function setBusy(busy, label) {
   state.busy = busy;
-  [el.scanBtn, el.exportBtn, el.copyBtn].forEach((button) => {
+  [el.scanBtn, el.exportBtn, el.copyBtn, el.copyPreviewBtn].forEach((button) => {
     if (button) button.disabled = busy;
   });
   if (busy && label) showToast(label, 'busy');
+}
+
+/**
+ * Clear the last generated payload and hide the preview. Called whenever a
+ * setting change (or a rescan) would make the previewed text inaccurate, so the
+ * "Copy again" button can never re-copy stale data.
+ */
+function invalidateOutput() {
+  state.lastPayload = null;
+  if (el.previewPanel) el.previewPanel.hidden = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +187,15 @@ function formatBytes(bytes) {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+/** UTF-8 byte length, falling back to character count where Blob is missing. */
+function textBytes(text) {
+  try {
+    return new Blob([text]).size;
+  } catch (_error) {
+    return String(text).length;
+  }
 }
 
 /** Short label for the table's "Expires" column. */
@@ -456,7 +477,7 @@ async function copyText(text) {
 async function copyWithFeedback(text, successMessage) {
   const copied = await copyText(text);
   if (copied) {
-    showToast(successMessage + ' (' + formatBytes(text.length) + ')', 'ok');
+    showToast(successMessage + ' (' + formatBytes(textBytes(text)) + ')', 'ok');
   } else {
     showToast('The clipboard is unavailable here. Use "Download file" instead.', 'error');
   }
@@ -468,7 +489,8 @@ function renderPreview(payload) {
   el.previewText.textContent = preview.text;
   setText(
     el.previewMeta,
-    payload.filename + ' \u00b7 ' + payload.records + ' records \u00b7 ' + formatBytes(payload.bytes) +
+    payload.filename + ' \u00b7 ' + payload.records + ' record' + (payload.records === 1 ? '' : 's') +
+      ' \u00b7 ' + formatBytes(payload.bytes) +
       (preview.truncated
         ? ' \u00b7 showing the first ' + formatBytes(preview.text.length) + ' of ' + formatBytes(preview.total)
         : '')
@@ -539,10 +561,11 @@ async function copyExport() {
   updateContextHeader(response.context);
   renderPreview(response.payload);
 
-  const copied = await copyWithFeedback(response.payload.text, 'Copied the export to the clipboard');
-  if (copied && state.prefs.hideValues) {
-    showToast('Copied an export with redacted cookie values.', 'ok');
-  }
+  // Mention redaction in the single confirmation toast rather than replacing it.
+  const successMessage = state.prefs.hideValues
+    ? 'Copied an export with redacted cookie values'
+    : 'Copied the export to the clipboard';
+  await copyWithFeedback(response.payload.text, successMessage);
 }
 
 // ---------------------------------------------------------------------------
@@ -578,6 +601,7 @@ function populateFormats(formats) {
 
 async function scan() {
   if (state.busy) return;
+  invalidateOutput();
   setBusy(true, 'Reading cookies\u2026');
 
   const response = await send(MESSAGE.SCAN_COOKIES, { scope: state.prefs.scope });
@@ -614,7 +638,10 @@ async function scan() {
 
 /** Push the stored preferences into the form controls. */
 function applyPrefsToUi() {
-  const scopeInput = document.getElementById('scope' + state.prefs.scope.charAt(0).toUpperCase() + state.prefs.scope.slice(1));
+  const scopeInput =
+    state.prefs.scope === 'site' ? el.scopeSite
+      : state.prefs.scope === 'all' ? el.scopeAll
+        : el.scopeTab;
   if (scopeInput) scopeInput.checked = true;
   el.optHideValues.checked = state.prefs.hideValues;
   el.optIncludeExpired.checked = state.prefs.includeExpired;
@@ -635,16 +662,24 @@ function setFilter(filter) {
   state.filter = FILTERS.indexOf(filter) === -1 ? 'all' : filter;
   const chips = el.filterChips.querySelectorAll('.chip');
   Array.prototype.forEach.call(chips, (chip) => {
-    chip.classList.toggle('is-active', chip.dataset.filter === state.filter);
+    const isActive = chip.dataset.filter === state.filter;
+    chip.classList.toggle('is-active', isActive);
+    chip.setAttribute('aria-pressed', isActive ? 'true' : 'false');
   });
   state.expanded = Object.create(null);
   renderTable();
 }
 
 function toggleDetail(index) {
-  if (state.expanded[index]) delete state.expanded[index];
+  const wasOpen = Boolean(state.expanded[index]);
+  if (wasOpen) delete state.expanded[index];
   else state.expanded[index] = true;
   renderTable();
+
+  // Re-rendering destroys the row that had focus; put it back so keyboard users
+  // can keep toggling without hunting for their place in the table.
+  const restored = el.cookieTableBody.querySelector('tr[data-index="' + index + '"]');
+  if (restored) restored.focus();
 }
 
 function handleTableClick(event) {
@@ -711,10 +746,10 @@ function wireEvents() {
   });
 
   el.helpBtn.addEventListener('click', () => {
-    el.helpPanel.hidden = !el.helpPanel.hidden;
-    el.helpBtn.textContent = el.helpPanel.hidden
-      ? 'Privacy & responsible use'
-      : 'Hide privacy notes';
+    const willShow = el.helpPanel.hidden;
+    el.helpPanel.hidden = !willShow;
+    el.helpBtn.textContent = willShow ? 'Hide privacy notes' : 'Privacy & responsible use';
+    el.helpBtn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
   });
 
   el.searchInput.addEventListener('input', () => {
@@ -736,23 +771,26 @@ function wireEvents() {
       state.prefs.scope = readScopeFromUi();
       el.scopeWarning.hidden = state.prefs.scope !== 'all';
       savePrefs();
-      scan();
+      scan(); // scan() invalidates the stale preview for us
     });
   });
 
   el.formatSelect.addEventListener('change', () => {
     state.prefs.format = el.formatSelect.value;
     savePrefs();
+    invalidateOutput();
   });
 
   el.optHideValues.addEventListener('change', () => {
     state.prefs.hideValues = el.optHideValues.checked;
     savePrefs();
+    invalidateOutput();
   });
 
   el.optIncludeExpired.addEventListener('change', () => {
     state.prefs.includeExpired = el.optIncludeExpired.checked;
     savePrefs();
+    invalidateOutput();
   });
 
   el.optAskWhere.addEventListener('change', () => {
@@ -763,17 +801,21 @@ function wireEvents() {
 
 async function init() {
   cacheElements();
-  state.prefs = await loadPrefs();
+  try {
+    state.prefs = await loadPrefs();
 
-  setText(el.versionLine, 'Session inspector \u00b7 v' + chrome.runtime.getManifest().version);
-  applyPrefsToUi();
-  wireEvents();
-  updateContextHeader(null);
+    setText(el.versionLine, 'Session inspector \u00b7 v' + chrome.runtime.getManifest().version);
+    applyPrefsToUi();
+    wireEvents();
+    updateContextHeader(null);
 
-  const ping = await send(MESSAGE.PING);
-  if (ping.ok) populateFormats(ping.formats);
+    const ping = await send(MESSAGE.PING);
+    if (ping.ok) populateFormats(ping.formats);
 
-  await scan();
+    await scan();
+  } catch (error) {
+    showToast('Startup failed: ' + ((error && error.message) || error), 'error');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -781,7 +823,13 @@ async function init() {
 // ---------------------------------------------------------------------------
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('DOMContentLoaded', init);
+  // popup.js is loaded at the end of <body>, but this is safe even if it moves
+  // to <head> or is loaded with defer: only schedule when parsing is ongoing.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
 }
 
 if (typeof globalThis !== 'undefined') {
@@ -793,6 +841,7 @@ if (typeof globalThis !== 'undefined') {
     ELEMENT_IDS: ELEMENT_IDS,
     normalizePrefs: normalizePrefs,
     formatBytes: formatBytes,
+    textBytes: textBytes,
     shortExpiry: shortExpiry,
     isExpiringSoon: isExpiringSoon,
     filterRows: filterRows,
@@ -801,9 +850,3 @@ if (typeof globalThis !== 'undefined') {
     describeError: describeError
   };
 }
-
-
-
-
-
-
