@@ -2,12 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
   <title>Cookie Vault - session inspector &amp; exporter</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
+  <noscript>Cookie Vault needs JavaScript enabled in this browser to read cookies.</noscript>
+
   <header class="masthead">
-    <img class="logo" src="icons/icon48.png" alt="" width="30" height="30">
+    <img class="logo" src="icons/icon48.png" alt="" width="30" height="30" decoding="async">
     <div class="masthead-text">
       <h1>Cookie Vault</h1>
       <p id="versionLine">Session inspector &amp; exporter</p>
@@ -19,15 +24,15 @@
 
   <section class="panel site-panel">
     <div class="site-line">
-      <img class="favicon" id="siteFavicon" alt="" width="16" height="16" hidden>
-      <strong id="siteHost">Reading current tab&hellip;</strong>
+      <img class="favicon" id="siteFavicon" alt="" width="16" height="16" decoding="async" hidden>
+      <strong id="siteHost" aria-live="polite">Reading current tab&hellip;</strong>
       <span class="pill pill-warn" id="siteBadge" hidden>restricted page</span>
     </div>
     <p class="site-title" id="siteTitle"></p>
   </section>
 
-  <section class="panel">
-    <h2 class="panel-title">1. Choose what to read</h2>
+  <section class="panel" aria-labelledby="scopeHeading">
+    <h2 class="panel-title" id="scopeHeading">1. Choose what to read</h2>
     <div class="scopes" role="radiogroup" aria-label="Cookie scope">
       <label class="scope">
         <input type="radio" name="scope" id="scopeTab" value="tab">
@@ -42,20 +47,20 @@
         <span class="scope-text"><strong>Everything</strong><small>Every cookie in this browser profile.</small></span>
       </label>
     </div>
-    <p class="warn" id="scopeWarning" hidden>
+    <p class="warn" id="scopeWarning" role="status" hidden>
       You selected <strong>Everything</strong>: this includes session cookies for
       every account signed in to this browser profile. Export only when there is a
       legitimate reason to handle all of them.
     </p>
   </section>
 
-  <section class="panel">
-    <h2 class="panel-title">2. Choose the output</h2>
+  <section class="panel" aria-labelledby="outputHeading">
+    <h2 class="panel-title" id="outputHeading">2. Choose the output</h2>
     <label class="field">
       <span>Format</span>
       <select id="formatSelect"></select>
     </label>
-    <div class="checks">
+    <div class="checks" role="group" aria-label="Output options">
       <label class="check">
         <input type="checkbox" id="optHideValues">
         <span>Hide cookie values<small>Replaces each value with a length placeholder - safe to share.</small></span>
@@ -71,14 +76,16 @@
     </div>
   </section>
 
-  <div class="actions">
+  <div class="actions" role="group" aria-label="Cookie actions">
     <button type="button" id="scanBtn" class="btn btn-ghost" title="Re-read cookies without exporting">Rescan</button>
     <button type="button" id="exportBtn" class="btn btn-primary">Download file</button>
     <button type="button" id="copyBtn" class="btn">Copy</button>
   </div>
 
-  <section class="panel" id="statsPanel" hidden>
-    <h2 class="panel-title">Summary <span class="muted" id="statsScope"></span></h2>
+  <section class="panel" id="statsPanel" aria-labelledby="statsHeading" hidden>
+    <h2 class="panel-title" id="statsHeading">
+      Summary <span class="muted" id="statsScope"></span>
+    </h2>
     <div class="stats">
       <div class="stat"><span class="stat-value" id="statTotal">0</span><span class="stat-label">cookies</span></div>
       <div class="stat"><span class="stat-value" id="statSession">0</span><span class="stat-label">session</span></div>
@@ -90,22 +97,22 @@
     <p class="muted" id="statsExtra"></p>
   </section>
 
-  <section class="panel" id="resultsPanel" hidden>
-    <h2 class="panel-title">Cookies</h2>
+  <section class="panel" id="resultsPanel" aria-labelledby="resultsHeading" hidden>
+    <h2 class="panel-title" id="resultsHeading">Cookies</h2>
     <label class="field field-inline">
       <span class="sr-only">Filter cookies</span>
-      <input type="search" id="searchInput" placeholder="Filter by name, value, domain or path&hellip;" autocomplete="off">
+      <input type="search" id="searchInput" placeholder="Filter by name, value, domain or path&hellip;" autocomplete="off" spellcheck="false">
     </label>
-    <div class="chips" id="filterChips">
-      <button type="button" class="chip is-active" data-filter="all">All</button>
-      <button type="button" class="chip" data-filter="session">Session</button>
-      <button type="button" class="chip" data-filter="persistent">Persistent</button>
-      <button type="button" class="chip" data-filter="secure">Secure</button>
-      <button type="button" class="chip" data-filter="httponly">HttpOnly</button>
-      <button type="button" class="chip" data-filter="expiring">Expiring &le;7d</button>
+    <div class="chips" id="filterChips" role="group" aria-label="Filter cookies by attribute">
+      <button type="button" class="chip is-active" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="chip" data-filter="session" aria-pressed="false">Session</button>
+      <button type="button" class="chip" data-filter="persistent" aria-pressed="false">Persistent</button>
+      <button type="button" class="chip" data-filter="secure" aria-pressed="false">Secure</button>
+      <button type="button" class="chip" data-filter="httponly" aria-pressed="false">HttpOnly</button>
+      <button type="button" class="chip" data-filter="expiring" aria-pressed="false">Expiring &le;7d</button>
     </div>
-    <p class="muted" id="resultsMeta"></p>
-    <div class="table-wrap">
+    <p class="muted" id="resultsMeta" aria-live="polite"></p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Cookie table">
       <table class="cookies">
         <caption class="sr-only">Cookies in the selected scope. Select a row for details.</caption>
         <thead>
@@ -119,23 +126,23 @@
         <tbody id="cookieTableBody"></tbody>
       </table>
     </div>
-    <p class="empty" id="emptyState" hidden></p>
+    <p class="empty" id="emptyState" role="status" hidden></p>
   </section>
 
-  <section class="panel" id="previewPanel" hidden>
+  <section class="panel" id="previewPanel" aria-labelledby="previewHeading" hidden>
     <div class="preview-head">
-      <h2 class="panel-title">Output preview</h2>
-      <div class="preview-actions">
+      <h2 class="panel-title" id="previewHeading">Output preview</h2>
+      <div class="preview-actions" role="group" aria-label="Preview actions">
         <button type="button" id="copyPreviewBtn" class="btn btn-tiny">Copy again</button>
-        <button type="button" id="closePreviewBtn" class="btn btn-tiny btn-ghost">Hide</button>
+        <button type="button" id="closePreviewBtn" class="btn btn-tiny btn-ghost" aria-controls="previewPanel">Hide</button>
       </div>
     </div>
     <p class="muted" id="previewMeta"></p>
-    <pre id="previewText"></pre>
+    <pre id="previewText" tabindex="0" aria-label="Output preview content"></pre>
   </section>
 
-  <section class="panel" id="helpPanel" hidden>
-    <h2 class="panel-title">Privacy &amp; responsible use</h2>
+  <section class="panel" id="helpPanel" aria-labelledby="helpHeading" hidden>
+    <h2 class="panel-title" id="helpHeading">Privacy &amp; responsible use</h2>
     <ul class="help-list">
       <li><strong>Local only.</strong> Cookie Vault has no server, no analytics and makes no network requests. Data leaves the browser only when <em>you</em> save or copy it.</li>
       <li><strong>Read-only.</strong> This extension never creates, edits or deletes cookies, and never replays them for you.</li>
@@ -146,10 +153,12 @@
   </section>
 
   <footer class="footer">
-    <button type="button" id="helpBtn" class="btn btn-link">Privacy &amp; responsible use</button>
+    <button type="button" id="helpBtn" class="btn btn-link" aria-controls="helpPanel" aria-expanded="false">
+      Privacy &amp; responsible use
+    </button>
   </footer>
 
-  <div class="toast" id="statusRegion" role="status" aria-live="polite"></div>
+  <div class="toast" id="statusRegion" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="popup.js"></script>
 </body>
