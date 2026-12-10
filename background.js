@@ -17,6 +17,12 @@
  *   The pure helpers and the message router are published on
  *   `globalThis.CookieVault` so `tests/run-tests.js` can exercise them under Node
  *   with a stubbed `chrome` object, without a browser.
+ *
+ * Teaching notes
+ *   This service worker backs a practical session on session-cookie security.
+ *   The comments call out the intentional limitations of each export format so
+ *   that students can see why a "working" export is not automatically a "safe"
+ *   or "replayable" one.
  */
 
 'use strict';
@@ -121,10 +127,15 @@ function escapeCsvField(value) {
   return text;
 }
 
+/** Coerce a "now" value to a usable number, since tests often pass one. */
+function resolveNow(nowMs) {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+}
+
 /** Cookie expiry is seconds since the epoch; the DOM works in milliseconds. */
 function isExpired(cookie, nowMs) {
   if (!cookie || cookie.session || !cookie.expirationDate) return false;
-  return cookie.expirationDate * 1000 <= nowMs;
+  return cookie.expirationDate * 1000 <= resolveNow(nowMs);
 }
 
 /** Approximate on-the-wire size of a name=value pair, in bytes. */
@@ -134,18 +145,39 @@ function cookieBytes(cookie) {
   return name.length + value.length;
 }
 
+/**
+ * Byte length of a string, using UTF-8. `String.prototype.length` counts
+ * UTF-16 code units, which over-counts non-ASCII, so it produces a poor "size"
+ * figure in the UI when the value contains emoji or non-Latin text.
+ */
+function textByteLength(text) {
+  try {
+    return new TextEncoder().encode(String(text)).length;
+  } catch (_error) {
+    return String(text).length;
+  }
+}
+
 function toIsoString(epochSeconds) {
   if (!epochSeconds) return null;
   const date = new Date(epochSeconds * 1000);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  if (Number.isNaN(date.getTime())) return null;
+  try {
+    return date.toISOString();
+  } catch (_error) {
+    // RangeError for years outside 0..9999 - rare, but we must not throw here.
+    return null;
+  }
 }
 
 /** "in 3 days" / "in 4 h" / "in 12 min" / "expired" - for humans, not parsers. */
 function humanizeExpiry(cookie, nowMs) {
   if (!cookie || cookie.session || !cookie.expirationDate) return 'session (until browser closes)';
-  const deltaMs = cookie.expirationDate * 1000 - nowMs;
+  const now = resolveNow(nowMs);
+  const deltaMs = cookie.expirationDate * 1000 - now;
   if (deltaMs <= 0) return 'expired';
   const minutes = Math.round(deltaMs / 60000);
+  if (minutes < 1) return 'in under a minute';
   if (minutes < 60) return 'in ' + minutes + ' min';
   const hours = Math.round(minutes / 60);
   if (hours < 48) return 'in ' + hours + ' h';
@@ -193,11 +225,17 @@ function timestampForFilename(date) {
 /**
  * Reduce a chrome.cookies.Cookie to the fields worth exporting. Dropping the
  * API-only properties (id, storeId, ...) keeps exports stable and diff-friendly.
+ *
+ * Note: `expirationDate` can legitimately be 0 for a non-session cookie - Chrome
+ * treats that as "already expired", not "session" - so we only treat
+ * `session: true` as the session flag and fall back to `null` when a value is
+ * missing or non-numeric.
  */
 function pickCookie(cookie) {
   const partitionKey = cookie.partitionKey && cookie.partitionKey.topLevelSite
     ? cookie.partitionKey.topLevelSite
     : null;
+  const expiresEpoch = Number.isFinite(cookie.expirationDate) ? cookie.expirationDate : null;
   return {
     name: cookie.name || '',
     value: cookie.value || '',
@@ -208,8 +246,8 @@ function pickCookie(cookie) {
     httpOnly: Boolean(cookie.httpOnly),
     hostOnly: Boolean(cookie.hostOnly),
     sameSite: cookie.sameSite || 'unspecified',
-    expiresEpoch: cookie.session ? null : cookie.expirationDate || null,
-    expiresIso: cookie.session ? null : toIsoString(cookie.expirationDate),
+    expiresEpoch: cookie.session ? null : expiresEpoch,
+    expiresIso: cookie.session ? null : toIsoString(expiresEpoch),
     sizeBytes: cookieBytes(cookie),
     partitioned: Boolean(partitionKey),
     partitionTopLevelSite: partitionKey
@@ -241,6 +279,7 @@ function toRow(cookie, nowMs) {
 
 /** Aggregate numbers shown on the popup's stat cards. */
 function summarize(cookies, nowMs) {
+  const now = resolveNow(nowMs);
   const stats = {
     total: cookies.length,
     session: 0,
@@ -261,7 +300,7 @@ function summarize(cookies, nowMs) {
   cookies.forEach((cookie) => {
     if (cookie.session || !cookie.expirationDate) stats.session += 1;
     else stats.persistent += 1;
-    if (isExpired(cookie, nowMs)) stats.expired += 1;
+    if (isExpired(cookie, now)) stats.expired += 1;
     if (cookie.secure) stats.secure += 1;
     if (cookie.httpOnly) stats.httpOnly += 1;
     if (cookie.hostOnly) stats.hostOnly += 1;
@@ -275,7 +314,7 @@ function summarize(cookies, nowMs) {
     }
 
     if (!cookie.session && cookie.expirationDate) {
-      const deltaMs = cookie.expirationDate * 1000 - nowMs;
+      const deltaMs = cookie.expirationDate * 1000 - now;
       if (deltaMs > 0 && deltaMs <= EXPIRING_SOON_MS) stats.expiringSoon += 1;
     }
 
@@ -290,9 +329,10 @@ function summarize(cookies, nowMs) {
  * Apply the user's export options to a cookie list.
  * @param {Array} cookies raw chrome.cookies.Cookie objects
  * @param {{hideValues: boolean, includeExpired: boolean}} options
- * @param {number} nowMs
+ * @param {number} [nowMs]
  */
 function prepareForExport(cookies, options, nowMs) {
+  const now = resolveNow(nowMs);
   const opts = options || {};
   const keepExpired = Boolean(opts.includeExpired);
   const hideValues = Boolean(opts.hideValues);
@@ -300,7 +340,7 @@ function prepareForExport(cookies, options, nowMs) {
 
   const prepared = cookies
     .filter((cookie) => {
-      if (!keepExpired && isExpired(cookie, nowMs)) {
+      if (!keepExpired && isExpired(cookie, now)) {
         dropped += 1;
         return false;
       }
@@ -319,9 +359,28 @@ function prepareForExport(cookies, options, nowMs) {
 // Payload builders
 //
 // Each builder receives the already-prepared cookie records plus a `meta` object
-// ({generator, version, exportedAt, scopeLabel, sourceUrl, valuesHidden, summary})
-// and returns the exact text that is written to disk / clipboard.
+// ({generator, version, exportedAt, scopeLabel, sourceUrl, valuesHidden, summary,
+// truncationNote}) and returns the exact text written to disk / clipboard.
 // ---------------------------------------------------------------------------
+
+/**
+ * Common trailer shared by every format: the truncation warning and the
+ * credential warning. Written as a plain "#" comment list so every builder can
+ * append it without re-implementing the copy.
+ */
+function buildFooters(meta) {
+  const lines = [];
+  if (meta.truncationNote) lines.push('# TRUNCATED: ' + meta.truncationNote);
+  if (meta.valuesHidden) lines.push('# NOTE     : cookie VALUES are redacted in this export.');
+  lines.push(
+    '#',
+    '# WARNING  : cookie values are live session credentials. Anyone holding',
+    '#            this file may be able to impersonate the affected logins.',
+    '#            Store it securely and delete it when you are finished.',
+    '# ====================================================================='
+  );
+  return lines;
+}
 
 /** Shared "#" comment banner so every exported file explains itself. */
 function buildCommentHeader(meta, extraLines) {
@@ -333,20 +392,10 @@ function buildCommentHeader(meta, extraLines) {
     '# Source    : ' + (meta.sourceUrl || '(not a web page)'),
     '# Records   : ' + meta.count
   ];
-  if (meta.valuesHidden) {
-    lines.push('# NOTE      : cookie VALUES are redacted in this export.');
-  }
   if (extraLines && extraLines.length) {
     extraLines.forEach((line) => lines.push('# ' + line));
   }
-  lines.push(
-    '#',
-    '# WARNING   : cookie values are live session credentials. Anyone holding',
-    '#             this file may be able to impersonate the affected logins.',
-    '#             Store it securely and delete it when you are finished.',
-    '# ====================================================================='
-  );
-  return lines;
+  return lines.concat(buildFooters(meta));
 }
 
 /**
@@ -355,6 +404,10 @@ function buildCommentHeader(meta, extraLines) {
  * Seven TAB separated fields: domain, includeSubdomains, path, secure,
  * expires (epoch seconds, 0 = session), name, value.
  * HttpOnly cookies use the `#HttpOnly_` domain prefix that curl understands.
+ *
+ * The `includeSubdomains` column must reflect the cookie's host-only status,
+ * not just whether the domain string starts with a dot: Chrome always stores a
+ * leading dot for domain cookies, but using `hostOnly` is the source of truth.
  */
 function buildNetscape(cookies, meta) {
   const lines = buildCommentHeader(meta, [
@@ -365,7 +418,7 @@ function buildNetscape(cookies, meta) {
 
   cookies.forEach((cookie) => {
     const domain = cookie.httpOnly ? '#HttpOnly_' + cookie.domain : cookie.domain;
-    const includeSubdomains = cookie.domain && cookie.domain.indexOf('.') === 0 ? 'TRUE' : 'FALSE';
+    const includeSubdomains = cookie.hostOnly ? 'FALSE' : 'TRUE';
     const path = cookie.path || '/';
     const secure = cookie.secure ? 'TRUE' : 'FALSE';
     const expires = cookie.session || !cookie.expiresEpoch ? 0 : Math.floor(cookie.expiresEpoch);
@@ -387,23 +440,20 @@ function buildNetscape(cookies, meta) {
 
 /** Machine-readable audit record: metadata plus normalised cookie objects. */
 function buildJson(cookies, meta) {
-  return (
-    JSON.stringify(
-      {
-        generator: meta.generator,
-        version: meta.version,
-        exportedAt: meta.exportedAt,
-        scope: meta.scopeLabel,
-        sourceUrl: meta.sourceUrl || null,
-        valuesHidden: Boolean(meta.valuesHidden),
-        count: cookies.length,
-        summary: meta.summary || null,
-        cookies: cookies
-      },
-      null,
-      2
-    ) + '\n'
-  );
+  const payload = {
+    generator: meta.generator,
+    version: meta.version,
+    exportedAt: meta.exportedAt,
+    scope: meta.scopeLabel,
+    sourceUrl: meta.sourceUrl || null,
+    valuesHidden: Boolean(meta.valuesHidden),
+    truncated: Boolean(meta.truncationNote),
+    count: cookies.length,
+    summary: meta.summary || null,
+    cookies: cookies
+  };
+  if (meta.truncationNote) payload.truncationNote = meta.truncationNote;
+  return JSON.stringify(payload, null, 2) + '\n';
 }
 
 /** Spreadsheet-friendly audit table. */
@@ -425,10 +475,11 @@ function buildCsv(cookies, meta) {
   ];
   const lines = [
     '# ' + meta.generator + ' v' + meta.version + ' cookie export',
-    '# Generated: ' + meta.exportedAt + ' | Scope: ' + meta.scopeLabel + ' | Records: ' + meta.count,
-    '# WARNING: values are live session credentials - protect this file.',
-    header.join(',')
+    '# Generated: ' + meta.exportedAt + ' | Scope: ' + meta.scopeLabel + ' | Records: ' + meta.count
   ];
+  if (meta.truncationNote) lines.push('# TRUNCATED: ' + meta.truncationNote);
+  lines.push('# WARNING: values are live session credentials - protect this file.');
+  lines.push(header.join(','));
 
   cookies.forEach((cookie) => {
     lines.push(
@@ -462,25 +513,36 @@ function buildHeader(cookies, meta) {
     '# ' + meta.generator + ' v' + meta.version + ' - Cookie header value',
     '# Generated: ' + meta.exportedAt + ' | Scope: ' + meta.scopeLabel + ' | Records: ' + cookies.length,
     '# Usage    : curl -H "Cookie: <value on the last line>" https://...',
-    '# WARNING  : live session credentials - protect this file.',
-    ''
+    '# WARNING  : live session credentials - protect this file.'
   ];
+  if (meta.truncationNote) lines.push('# TRUNCATED: ' + meta.truncationNote);
+  lines.push('');
   return lines.join('\n') + pairs.join('; ') + '\n';
 }
 
 /**
  * document.cookie assignments.
- * HttpOnly cookies are emitted as comments because JavaScript physically cannot
- * set them. The original project advertised this format as "injection ready"
- * without mentioning that limitation.
+ *
+ * Educational notes for the practical session:
+ *   - HttpOnly cookies cannot be read or set from JavaScript, so they are
+ *     emitted as comments instead of executable lines.
+ *   - The `expires` attribute must be an RFC 1123 date (`Thu, 01 Jan 1970
+ *     00:00:00 GMT`), which is what `Date.prototype.toUTCString` produces. An
+ *     ISO 8601 string is silently ignored by every browser.
+ *   - Setting a cookie with a `Domain=` or `Path=` that the current page does
+ *     not own will be silently dropped, so these lines are a reference - not a
+ *     portable injection script.
  */
 function buildJsSnippet(cookies, meta) {
   const lines = [
     '// ' + meta.generator + ' v' + meta.version + ' - document.cookie export',
     '// Generated: ' + meta.exportedAt + ' | Scope: ' + meta.scopeLabel,
     '// WARNING: live session credentials - never paste these into untrusted pages.',
-    ''
+    '// Note   : HttpOnly cookies are shown as comments; JS cannot set them.',
+    '// Note   : Setting Domain/Path you do not own is silently ignored by browsers.'
   ];
+  if (meta.truncationNote) lines.push('// TRUNCATED: ' + meta.truncationNote);
+  lines.push('');
 
   cookies.forEach((cookie) => {
     const parts = [cookie.name + '=' + cookie.value, 'path=' + (cookie.path || '/')];
@@ -489,7 +551,10 @@ function buildJsSnippet(cookies, meta) {
     if (cookie.sameSite === 'lax') parts.push('SameSite=Lax');
     if (cookie.sameSite === 'strict') parts.push('SameSite=Strict');
     if (cookie.sameSite === 'no_restriction') parts.push('SameSite=None');
-    if (cookie.expiresIso) parts.push('expires=' + cookie.expiresIso);
+    if (cookie.expiresEpoch) {
+      const when = new Date(cookie.expiresEpoch * 1000);
+      if (!Number.isNaN(when.getTime())) parts.push('expires=' + when.toUTCString());
+    }
 
     if (cookie.httpOnly) {
       lines.push('// [HttpOnly - JavaScript cannot set this] ' + cookie.name);
@@ -511,7 +576,11 @@ const BUILDERS = Object.freeze({
 
 /**
  * Build a complete export payload: the text plus the filename/mime type to use.
- * @returns {{format: string, text: string, filename: string, mimeType: string, bytes: number, count: number}}
+ * `bytes` reports the UTF-8 byte length, which is what the popup shows next to
+ * the download button. `count` and `records` both report the record count;
+ * `records` exists because popup.js reads `payload.records`.
+ * @returns {{format: string, text: string, filename: string, mimeType: string,
+ *            bytes: number, count: number, records: number}}
  */
 function formatPayload(cookies, meta, formatId, date) {
   const format = FORMATS[formatId] || FORMATS[DEFAULT_FORMAT];
@@ -526,8 +595,9 @@ function formatPayload(cookies, meta, formatId, date) {
     text: text,
     filename: 'cookies_' + scopeSlug + '_' + format.id + '_' + stamp + '.' + format.extension,
     mimeType: format.mimeType,
-    bytes: text.length,
-    count: cookies.length
+    bytes: textByteLength(text),
+    count: cookies.length,
+    records: cookies.length
   };
 }
 
@@ -575,7 +645,20 @@ function normalizeFormat(format) {
   return FORMAT_IDS.indexOf(format) === -1 ? DEFAULT_FORMAT : format;
 }
 
-/** Cookies that belong to the same site as `host`, parent domains included. */
+/**
+ * Cookies that belong to the same site as `host`. Intentionally broader than
+ * "what Chrome would send to the current URL", because the "Whole site" scope
+ * is documented as showing sub-domain and parent-domain cookies too:
+ *
+ *   1. Exact match: included. Covers both host-only and domain cookies for the
+ *      current hostname.
+ *   2. Cookie for a parent domain: included. This is a domain cookie that
+ *      Chrome will actually send to `host`.
+ *   3. Cookie for a child domain: included, but note that Chrome only sends it
+ *      to the child, not to `host`. Users pick "Whole site" specifically for
+ *      this family view, so we surface it - the popup flags host-only cookies
+ *      in the table so the distinction is visible.
+ */
 function filterBySite(cookies, host) {
   const bare = (domain) => String(domain || '').replace(/^\./, '').toLowerCase();
   const target = String(host || '').toLowerCase();
@@ -599,7 +682,8 @@ function describeScope(scope, context) {
 
 /**
  * Read the cookies that match a scope.
- * @returns {Promise<{context: Object, scope: string, cookies: Array, truncated: boolean}>}
+ * @returns {Promise<{context: Object, scope: string, cookies: Array,
+ *                    truncated: boolean, totalFetched: number}>}
  */
 async function collectCookies(scope, context, limits) {
   const max = (limits && limits.max) || MAX_COOKIES;
@@ -607,6 +691,9 @@ async function collectCookies(scope, context, limits) {
 
   try {
     if (scope === 'tab') {
+      // `getAll({url})` returns the cookies Chrome would send to that exact
+      // URL, which also means path matching is applied here - a cookie with
+      // `path=/admin` is not returned for `https://example.com/`.
       cookies = await chrome.cookies.getAll({ url: context.url });
     } else if (scope === 'site') {
       const everything = await chrome.cookies.getAll({});
@@ -618,10 +705,17 @@ async function collectCookies(scope, context, limits) {
     throw vaultError(ERROR_CODES.READ_FAILED, 'The browser refused to read cookies: ' + error.message);
   }
 
-  const truncated = cookies.length > max;
+  const totalFetched = cookies.length;
+  const truncated = totalFetched > max;
   if (truncated) cookies = cookies.slice(0, max);
 
-  return { context: context, scope: scope, cookies: cookies, truncated: truncated };
+  return {
+    context: context,
+    scope: scope,
+    cookies: cookies,
+    truncated: truncated,
+    totalFetched: totalFetched
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -640,7 +734,7 @@ async function handleScan(request) {
     scope: scope,
     scopeLabel: describeScope(scope, context).label,
     truncated: collected.truncated,
-    totalFetched: collected.cookies.length,
+    totalFetched: collected.totalFetched,
     stats: summarize(collected.cookies, nowMs),
     rows: collected.cookies.map((cookie) => toRow(cookie, nowMs)),
     formats: FORMAT_IDS.map((id) => ({ id: id, label: FORMATS[id].label })),
@@ -666,12 +760,15 @@ async function handleExport(request) {
   );
 
   if (prepared.cookies.length === 0) {
-    throw vaultError(
-      ERROR_CODES.NO_COOKIES,
-      collected.cookies.length > 0
-        ? 'Every cookie in this scope has already expired. Tick "Include expired cookies" to export them anyway.'
-        : 'No cookies were found for this scope. Are you logged in to this site?'
-    );
+    let message;
+    if (collected.cookies.length > 0) {
+      message = 'Every cookie in this scope has already expired. Tick "Include expired cookies" to export them anyway.';
+    } else if (collected.truncated) {
+      message = 'The cookie list was truncated before this scope could be exported. Try narrowing the scope.';
+    } else {
+      message = 'No cookies were found for this scope. Are you logged in to this site?';
+    }
+    throw vaultError(ERROR_CODES.NO_COOKIES, message);
   }
 
   const meta = {
@@ -682,7 +779,11 @@ async function handleExport(request) {
     scopeSlug: describe.slug,
     sourceUrl: context.url,
     valuesHidden: prepared.valuesHidden,
-    summary: summarize(collected.cookies, nowMs)
+    summary: summarize(collected.cookies, nowMs),
+    truncationNote: collected.truncated
+      ? 'Export capped at ' + MAX_COOKIES + ' cookies for safety. ' +
+        collected.totalFetched + ' were available in this scope.'
+      : null
   };
 
   const payload = formatPayload(prepared.cookies, meta, format, new Date(nowMs));
@@ -696,7 +797,8 @@ async function handleExport(request) {
     records: prepared.cookies.length,
     droppedExpired: prepared.droppedExpired,
     valuesHidden: prepared.valuesHidden,
-    truncated: collected.truncated
+    truncated: collected.truncated,
+    totalFetched: collected.totalFetched
   };
 }
 
@@ -713,9 +815,8 @@ const ROUTES = Object.freeze({
 
 /**
  * Route one popup message. Always resolves to a `{ok: true, ...}` or
- * `{ok: false, error: {code, message}}` envelope. The original background
- * returned a bare string while the popup checked `response.success`, so every
- * genuine success was reported to the user as a failure.
+ * `{ok: false, error: {code, message}}` envelope, or to `undefined` when the
+ * message type is not ours (so the listener can defer to another handler).
  */
 async function handleMessage(request) {
   if (!request || typeof request !== 'object' || typeof request.type !== 'string') {
@@ -723,7 +824,7 @@ async function handleMessage(request) {
   }
 
   const route = ROUTES[request.type];
-  if (!route) return undefined; // Not ours - let any other listener answer.
+  if (!route) return undefined;
 
   try {
     return await route(request);
@@ -743,19 +844,21 @@ async function handleMessage(request) {
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-    const result = handleMessage(request);
-    if (result === undefined) return false; // Another listener may own this.
+    // Sync-check the message type before calling handleMessage, because that
+    // function is async: the return value is always a Promise, so a
+    // `result === undefined` check downstream could never fire. Claiming the
+    // message explicitly here is what keeps unknown messages from leaving the
+    // channel open (which Chrome reports as "message channel closed without a
+    // response" when the worker is recycled).
+    const type = request && typeof request === 'object' ? request.type : undefined;
+    if (typeof type !== 'string' || !ROUTES[type]) return false; // Not ours.
 
-    result
-      .then((response) => {
-        if (response !== undefined) sendResponse(response);
-      })
-      .catch((error) => {
-        sendResponse({
-          ok: false,
-          error: { code: ERROR_CODES.UNEXPECTED, message: String(error) }
-        });
+    handleMessage(request).then(sendResponse, (error) => {
+      sendResponse({
+        ok: false,
+        error: { code: ERROR_CODES.UNEXPECTED, message: String(error) }
       });
+    });
 
     return true; // Keep the message channel open for the async reply.
   });
@@ -781,9 +884,11 @@ if (typeof globalThis !== 'undefined') {
     SCOPES: SCOPES,
     FORMAT_IDS: FORMAT_IDS,
     ERROR_CODES: ERROR_CODES,
+    ROUTES: ROUTES,
     getVersion: getVersion,
     cleanField: cleanField,
     escapeCsvField: escapeCsvField,
+    textByteLength: textByteLength,
     isExpired: isExpired,
     cookieBytes: cookieBytes,
     humanizeExpiry: humanizeExpiry,
@@ -809,9 +914,3 @@ if (typeof globalThis !== 'undefined') {
     handleMessage: handleMessage
   };
 }
-
-
-
-
-
-
