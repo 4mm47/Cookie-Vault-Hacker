@@ -1,177 +1,311 @@
-# 🍪 Cookie Vault Hacker — Session Inspector & Exporter
+<div align="center">
 
-**Read-only cookie inspector for Chrome (Manifest V3).**
-Review, filter and export the cookies of the current site — or of your whole browser
-profile — as Netscape, JSON, CSV, Cookie-header or JavaScript.
+# 🍪 Cookie Vault
 
-Originally by **[@4mm47](https://github.com/4mm47)** · **v2.1.0**
+### Session Inspector & Exporter for Chrome
 
----
+**Review, filter and export the cookies your browser already holds: read-only, local-only, no telemetry.**
 
-## What this is (and what it is not)
+`v2.1.0` · `Manifest V3` · `Chrome / Edge 105+` · `No telemetry` · `Offline`
 
-Cookie Vault is a **developer, QA and security-review tool**, in the same category as
-Cookie-Editor or EditThisCookie. It shows you the cookies your browser already holds,
-explains their flags, and writes them to a file or the clipboard when you ask it to.
+[Features](#-features) ·
+[Install](#-install) ·
+[Usage](#-usage) ·
+[Export formats](#-export-formats) ·
+[Privacy](#-privacy--security) ·
+[Changelog](#-changelog)
 
-| | |
-|---|---|
-| ✅ **Read-only** | It never creates, edits or deletes cookies, and never replays them for you. |
-| ✅ **Local-only** | No server, no analytics, no `fetch`, no telemetry. Nothing leaves the browser unless *you* save or copy it. |
-| ✅ **Transparent** | Every exported file carries a banner saying what it is, when it was made and that the values are live credentials. |
-| ✅ **Locked down** | Explicit `content_security_policy` forbids remote scripts, remote styles and any network connection beyond the extension itself. |
-| ❌ **Not a remote stealer** | There is no upload path, no callback URL and no background exfiltration anywhere in the codebase. |
-| ❌ **Not an automation tool** | It will not sign you in anywhere or replay a session for you. |
-
-> Treat every export like a password. A cookies file can impersonate a signed-in
-> session, so store it securely and delete it when you are finished. If you only need
-> to review or share cookie *metadata*, tick **Hide cookie values**.
+</div>
 
 ---
 
-## What changed in v2.1.0
+## 📖 Overview
 
-This release hardens the extension's security posture and fixes several correctness
-bugs that a careful reader would have hit during a real audit.
+**Cookie Vault** is a developer, QA and security-review tool in the same family as
+Cookie-Editor and EditThisCookie. It reads the cookies your browser already stores,
+explains what each flag means, and writes them to a file or the clipboard, but only
+when you ask it to.
 
-### Security & permissions
+Use it to debug authentication flows, audit a site's cookie hygiene, attach a
+redacted cookie report to a bug ticket, or hand a `cookies.txt` to `curl`, `wget` or
+`yt-dlp`.
 
-| # | Was | Now |
-|---|-----|-----|
-| 1 | The `tabs` permission was requested solely to read `url`/`title`/`favIconUrl` — all of which the existing `host_permissions` already grants for http/https tabs. | `tabs` **removed**. The install prompt no longer implies the extension can read browsing history across the browser. `chrome.tabs.query` still returns full tab data for web pages because `http://*/*` + `https://*/*` cover them. |
-| 2 | MV3's default CSP left `connect-src`, `img-src`, `form-action` and `base-uri` unrestricted — a future XSS could still phone home. | Explicit `content_security_policy.extension_pages` (`default-src 'self'; object-src 'none'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; …`) added. |
-| 3 | `description` was ~178 chars and would have been **rejected by the Web Store** (132-char limit). | 122-char description that keeps the same claims. |
-| 4 | `author` and `homepage_url` were absent, leaving the Web Store listing and privacy notes with nowhere to point. | Both fields added. |
+<table>
+<tr>
+<td width="50%" valign="top">
 
-### Correctness bugs fixed
+### ✅ What it is
 
-| # | Was | Now |
-|---|-----|-----|
-| 1 | `.btn-primary` had no closing brace — its `background` / `border-color` declarations sat orphaned at the end of `popup.css`. Chrome 105+ parsed them as **nested CSS**, silently disabling every rule from `.stats` onward (stats grid, filter chips, cookie table, toast). | Rule restored. The popup actually renders as designed. |
-| 2 | The `content script listener` in `background.js` used `if (result === undefined) return false`, which can never fire on an `async` function. Unknown message types left the channel open, producing *"message channel closed without a response"* warnings when the worker recycled. | Sync `ROUTES[type]` check runs **before** the async hop, so unknown messages are declined properly. |
-| 3 | `buildJsSnippet` emitted `expires=<ISO 8601>`. `document.cookie` requires an **RFC 1123** date; every exported line silently became a session cookie regardless of the original expiry. | Uses `Date.prototype.toUTCString()`. |
-| 4 | `payload.bytes` was `text.length` (UTF-16 code units), then labelled as bytes. Non-ASCII cookies were mis-reported. | `textByteLength()` via `TextEncoder`; reports true UTF-8 bytes. |
-| 5 | `totalFetched` in scan/export responses was the **post-truncation** count, so you could never tell from the response whether `MAX_COOKIES` capped the list. | Reports the pre-slice count alongside `truncated: true`. |
-| 6 | `expirationDate: 0` was treated as `|| null` and became indistinguishable from a real session cookie in exports. | `Number.isFinite()` check; only `session: true` triggers the session path. |
-| 7 | `toIsoString()` threw `RangeError` for years outside 0..9999 — a hostile `Expires` header could kill an entire export. | Wrapped, returns `null`. |
-| 8 | Netscape `includeSubdomains` was inferred from `domain.indexOf('.') === 0` instead of `cookie.hostOnly`. Worked by accident; wrong source of truth. | Uses `cookie.hostOnly`. |
-| 9 | Exports with `MAX_COOKIES` truncation silently contained only 5000 cookies, with no note. | Every text format carries a `TRUNCATED:` line in its comment banner; JSON carries `truncated: true` + `truncationNote`. |
-| 10 | The popup's `lastPayload` survived settings changes, so **"Copy again"** would silently re-copy a payload generated under the *previous* format / redaction setting. | `invalidateOutput()` runs on format, hide-values and include-expired changes, and at the start of every rescan. |
-| 11 | `payload.records` was read by `renderPreview()` but never returned — the preview line read `"undefined records"`. | Both `count` and `records` are returned. |
-| 12 | Toggling a cookie row re-rendered the table and destroyed keyboard focus — pressing Enter to expand a second row required tabbing back from the top. | Focus is restored on the rebuilt row after render. |
-| 13 | Filter chips didn't reflect their toggled state to screen readers; the help button had no `aria-expanded`. | `aria-pressed` and `aria-expanded` now maintained. |
-| 14 | `[hidden]` on `.chips` / `.panel` could be overridden by their own `display` rules. | `[hidden] { display: none !important; }` added. |
+- **Read-only:** never creates, edits, deletes or replays cookies
+- **Local-only:** no server, no analytics, no `fetch`, no telemetry
+- **Transparent:** every export carries a self-describing banner
+- **Locked down:** strict CSP blocks remote code and network access
 
-### Polish
+</td>
+<td width="50%" valign="top">
 
-- `prefers-reduced-motion` disables the hover lift and toast slide; `prefers-contrast: more` thickens borders.
-- Thin theme-aware scrollbars on the cookie table, preview and body.
-- `backdrop-filter` frost on the sticky masthead, with an opaque fallback for older engines.
-- `:has()` support kept at Chrome 105 as the floor; the checked-scope styling has a `:focus-within` fallback for engines without `:has()`.
-- `noscript` banner, `aria-live` on the site-host label, `role="region"` on the scrollable table.
+### ❌ What it is not
 
----
+- **Not a remote stealer:** no upload path, no callback URL, no background exfiltration
+- **Not an automation tool:** it will not sign you in anywhere or replay a session
+- **Not a cookie editor:** it inspects and exports; it does not modify
 
-## What changed in v2.0.0
+</td>
+</tr>
+</table>
 
-The previous revision could not run at all, and its own documentation described
-behaviour the code never had. Everything below was fixed and covered by tests:
-
-| # | Was broken | Now |
-|---|------------|-----|
-| 1 | `manifest.json` contained `//` comments → **invalid JSON**, so Chrome refused to load the extension | Valid strict JSON, verified by the test suite |
-| 2 | `"default_icon": "🍪"` — an emoji is not a file path | Real PNG icons (16/32/48/128) rendered by `tools/generate-icons.ps1` |
-| 3 | The popup checked `response.success`/`response.message` while the background returned a bare string, so **every success was reported as a failure** | One documented `{ok: true, …}` / `{ok: false, error: {code, message}}` envelope, with tests locking the contract |
-| 4 | `content.js` shipped but was never registered in the manifest | Dead file removed |
-| 5 | Status text was written into the popup with `innerHTML` — and cookie values are attacker-controlled input | The DOM is built only with `createElement`/`textContent`; a test fails the build if markup APIs reappear |
-| 6 | A fictional `Name="x"; Value="y"` "format" that no tool can import | A real Netscape cookie jar (7 TAB-separated fields, `#HttpOnly_` prefix) that curl, wget and yt-dlp actually accept |
-| 7 | Every export overwrote the same `cookies.txt` | Filenames carry scope, format and a local timestamp: `cookies_example.com_netscape_20260924-153000.txt` |
-| 8 | Expired cookies, duplicate names and values containing tabs/newlines silently corrupted the output | Expired cookies are excluded by default, values are sanitised per format, filenames are slugged against path traversal |
-| 9 | No stats, search, filters, redaction, dark mode or keyboard support | Everything described in *The popup* below |
-| 10 | The README advertised a "deep session intrusion tool" with session-replay payloads | Documentation matches the code, including an honest limitations list |
+> [!WARNING]
+> **Treat every export like a password.** A cookies file can impersonate a signed-in
+> session. Store it securely and delete it when you are done. If you only need to
+> review or share cookie *metadata*, tick **Hide cookie values** before exporting.
 
 ---
 
-## The popup
+## ✨ Features
 
-┌────────────────────────────────────────────────────┐
-│ 🍪 Cookie Vault [ read-only ] │
-│ Session inspector · v2.1.0 │
-├────────────────────────────────────────────────────┤
-│ ⭐ shop.example.com Cart - Example shop │
-├────────────────────────────────────────────────────┤
-│ 1. CHOOSE WHAT TO READ │
-│ ◉ This tab cookies sent to this exact URL │
-│ ○ Whole site + sub- and parent-domain cookies│
-│ ○ Everything every cookie in the profile ⚠ │
-├────────────────────────────────────────────────────┤
-│ 2. CHOOSE THE OUTPUT │
-│ Format [ Netscape cookies.txt (curl/wget/yt-dlp)]│
-│ ☑ Hide cookie values ☐ Include expired │
-│ ☐ Ask where to save │
-├────────────────────────────────────────────────────┤
-│ [ Rescan ] [ Download file ] [ Copy ] │
-├────────────────────────────────────────────────────┤
-│ SUMMARY — This tab only: shop.example.com │
-│ 5 cookies │ 2 session │ 3 persistent │
-│ 2 secure │ 1 HttpOnly │ 2 expiring ≤7d │
-│ 2 domains · 91 B of cookie data · 1 partitioned │
-├────────────────────────────────────────────────────┤
-│ COOKIES [ filter… ] │
-│ (All) (Session) (Persistent) (Secure) (HttpOnly)… │
-│ Showing 5 of 5 cookies │
-│ ┌────────────────┬──────────┬─────────┬──────────┐ │
-│ │ Cookie │ Value │ Flags │ Expires │ │
-│ │ sessionid │ ••••• (… │ Secure H│ 23 h │ │
-│ │ theme │ •••• │ host │ session │ │
-│ └────────────────┴──────────┴─────────┴──────────┘ │
-│ ↳ click a row to reveal the value, its domain, │
-│ path, size and per-cookie copy buttons │
-├────────────────────────────────────────────────────┤
-│ OUTPUT PREVIEW [Copy again] [Hide] │
-├────────────────────────────────────────────────────┤
-│ Privacy & responsible use │
-└────────────────────────────────────────────────────┘
-
-Highlights:
-
-- **Scans on open** — the popup reads the current tab immediately, so there is no empty state to fight with.
-- **Three scopes** — the exact URL, the whole site (sub-domains *and* parent domains), or a full profile audit (which the UI warns about).
-- **Value masking by default** — the table shows `•••••• (43 chars)`; values appear only when you expand a row.
-- **Live search + filter chips** — All / Session / Persistent / Secure / HttpOnly / Expiring ≤7d.
-- **Statistics** — totals plus session vs persistent, `Secure`, `HttpOnly`, `SameSite=None`, CHIPS-partitioned counts, payload size, domain count and the largest cookie.
-- **One-click audit export** — "Hide cookie values" produces a file that is safe to attach to a ticket or share with a colleague.
-- **Preferences remembered** — scope, format and options persist in `chrome.storage.local`. Changing any output-affecting option **invalidates the preview** so "Copy again" can never silently reproduce an older configuration.
-- **Accessible** — `role="radiogroup"`, a polite `aria-live` status region, focusable rows with `aria-expanded` and preserved keyboard focus on toggle, `aria-pressed` on filter chips, `aria-expanded` on the help toggle, and light/dark themes via `prefers-color-scheme` (with `prefers-reduced-motion` and `prefers-contrast` honoured).
+| | Feature | Details |
+|---|---|---|
+| ⚡ | **Scans on open** | The popup reads the current tab immediately, so there is no empty state. |
+| 🎯 | **Three scopes** | Exact URL, whole site (sub- *and* parent-domains), or a full-profile audit with a clear warning. |
+| 🙈 | **Masked by default** | Values show as `•••••• (43 chars)` until you expand a row. |
+| 🔍 | **Search & filter chips** | All · Session · Persistent · Secure · HttpOnly · Expiring ≤ 7 days |
+| 📊 | **Live statistics** | Session vs persistent, `Secure`, `HttpOnly`, `SameSite=None`, CHIPS-partitioned, domain count, payload size and largest cookie. |
+| 📤 | **Five export formats** | Netscape, JSON, CSV, Cookie header and JavaScript, to file or clipboard. |
+| 🛡️ | **Redacted audit export** | "Hide cookie values" produces a file that is safe to attach to a ticket. |
+| 💾 | **Remembers preferences** | Scope, format and options persist in `chrome.storage.local`. Changing any output option invalidates the preview, so "Copy again" never reproduces a stale configuration. |
+| ♿ | **Accessible** | Radiogroups, `aria-live` status, `aria-expanded` / `aria-pressed`, preserved keyboard focus, full keyboard navigation. |
+| 🌗 | **Adaptive theming** | Light/dark via `prefers-color-scheme`; honours `prefers-reduced-motion` and `prefers-contrast`. |
 
 ---
 
-## Export formats
+## 🖼️ The popup
 
-| Format | Extension | Use it for |
-|--------|-----------|------------|
-| **Netscape cookies.txt** | `.txt` | `curl -b`, `wget --load-cookies`, `yt-dlp --cookies` and most HTTP clients. Seven TAB-separated fields; HttpOnly cookies use the `#HttpOnly_` domain prefix curl understands. |
-| **JSON** | `.json` | Structured audit records: metadata, summary and normalised cookie objects (API-only fields such as `storeId` are stripped). |
-| **CSV** | `.csv` | Spreadsheet review (RFC 4180 escaping, one row per cookie). |
-| **Cookie header** | `.txt` | A single pasteable `name=value; …` line for DevTools or `curl -H "Cookie: …"`. |
-| **JavaScript** | `.js` | `document.cookie` assignments for local testing. HttpOnly cookies are emitted as comments, because JavaScript genuinely cannot set them. The `expires` attribute is written as an RFC 1123 date (`Thu, 01 Jan 1970 00:00:00 GMT`), which is the only form `document.cookie` accepts. |
-
-Every export begins with a banner naming the generator, version, timestamp, scope,
-source URL, record count and a warning that the values are live credentials. If the
-list was truncated at the 5,000-cookie ceiling, a `TRUNCATED:` line is added so the
-file is self-describing.
+```
+┌──────────────────────────────────────────────────────┐
+│ 🍪 Cookie Vault                         [ read-only ] │
+│ Session inspector · v2.1.0                            │
+├──────────────────────────────────────────────────────┤
+│ ⭐ shop.example.com           Cart - Example shop     │
+├──────────────────────────────────────────────────────┤
+│ 1. CHOOSE WHAT TO READ                                │
+│   ◉ This tab      cookies sent to this exact URL      │
+│   ○ Whole site    + sub- and parent-domain cookies    │
+│   ○ Everything    every cookie in the profile  ⚠      │
+├──────────────────────────────────────────────────────┤
+│ 2. CHOOSE THE OUTPUT                                  │
+│   Format [ Netscape cookies.txt (curl/wget/yt-dlp) ▾] │
+│   ☑ Hide cookie values     ☐ Include expired          │
+│   ☐ Ask where to save                                 │
+├──────────────────────────────────────────────────────┤
+│   [ Rescan ]      [ Download file ]      [ Copy ]     │
+├──────────────────────────────────────────────────────┤
+│ SUMMARY: This tab only · shop.example.com             │
+│   5 cookies   │ 2 session   │ 3 persistent            │
+│   2 secure    │ 1 HttpOnly  │ 2 expiring ≤ 7d         │
+│   2 domains · 91 B of cookie data · 1 partitioned     │
+├──────────────────────────────────────────────────────┤
+│ COOKIES                              [ filter…      ] │
+│ (All) (Session) (Persistent) (Secure) (HttpOnly) …    │
+│ Showing 5 of 5 cookies                                │
+│ ┌─────────────┬──────────────┬──────────┬──────────┐  │
+│ │ Cookie      │ Value        │ Flags    │ Expires  │  │
+│ ├─────────────┼──────────────┼──────────┼──────────┤  │
+│ │ sessionid   │ ••••• (43 c… │ Secure H │ 23 h     │  │
+│ │ theme       │ ••••         │ host     │ session  │  │
+│ └─────────────┴──────────────┴──────────┴──────────┘  │
+│ ↳ click a row to reveal its value, domain, path,      │
+│   size and per-cookie copy buttons                    │
+├──────────────────────────────────────────────────────┤
+│ OUTPUT PREVIEW                  [ Copy again ] [Hide] │
+├──────────────────────────────────────────────────────┤
+│ Privacy & responsible use                             │
+└──────────────────────────────────────────────────────┘
+```
 
 ---
 
-## Install
+## 📦 Install
 
-1. Open `chrome://extensions` (or `edge://extensions`).
-2. Toggle **Developer mode** on.
-3. Click **Load unpacked** and select this folder.
-4. Pin the 🍪 icon to the toolbar.
-
-Requires Chrome 105+ (Manifest V3 is required; the `:has()` styling needs 105).
+> **Requirements:** Chrome or Edge **105+** (Manifest V3; the `:has()` styling needs 105).
 
 ```bash
-git clone https://github.com/xyphoscyber/Cookie-Vault-Hacker.git
+git clone https://github.com/4mm47/Cookie-Vault-Hacker.git
 cd Cookie-Vault-Hacker
+```
+
+1. Open `chrome://extensions` (or `edge://extensions`).
+2. Toggle **Developer mode** on (top right).
+3. Click **Load unpacked** and select the cloned folder.
+4. Pin the 🍪 icon to your toolbar.
+
+---
+
+## 🚀 Usage
+
+1. Open the site you want to inspect and click the 🍪 icon. The popup scans right away.
+2. **Pick a scope:** *This tab*, *Whole site* or *Everything*.
+3. **Pick a format** and decide whether to hide values or include expired cookies.
+4. Click **Download file** or **Copy**.
+
+Exports are named with scope, format and a local timestamp, so nothing is ever
+overwritten:
+
+```
+cookies_example.com_netscape_20260924-153000.txt
+```
+
+### Using an export from the command line
+
+```bash
+# curl: send cookies from a Netscape jar
+curl -b cookies.txt https://example.com/account
+
+# curl: send a single Cookie header
+curl -H "Cookie: $(cat cookie-header.txt)" https://example.com/account
+
+# wget
+wget --load-cookies cookies.txt https://example.com/file.zip
+
+# yt-dlp
+yt-dlp --cookies cookies.txt "https://example.com/watch?v=..."
+```
+
+> [!TIP]
+> Export with the narrowest scope that does the job. *This tab* is almost always
+> enough; *Everything* exports every session in your profile.
+
+---
+
+## 📄 Export formats
+
+| Format | Ext. | Best for |
+|---|---|---|
+| **Netscape cookies.txt** | `.txt` | `curl -b`, `wget --load-cookies`, `yt-dlp --cookies` and most HTTP clients. Seven TAB-separated fields; HttpOnly cookies use curl's `#HttpOnly_` domain prefix. |
+| **JSON** | `.json` | Structured audit records: metadata, summary and normalised cookie objects (API-only fields such as `storeId` are stripped). |
+| **CSV** | `.csv` | Spreadsheet review, with RFC 4180 escaping and one row per cookie. |
+| **Cookie header** | `.txt` | A single pasteable `name=value; …` line for DevTools or `curl -H "Cookie: …"`. |
+| **JavaScript** | `.js` | `document.cookie` assignments for local testing. HttpOnly cookies are emitted as comments (JavaScript cannot set them), and `expires` uses the RFC 1123 form `document.cookie` requires. |
+
+**Every export is self-describing.** Each file opens with a banner naming the
+generator, version, timestamp, scope, source URL, record count and a warning that the
+values are live credentials. If the list hit the **5,000-cookie** ceiling, text formats
+add a `TRUNCATED:` line and JSON sets `truncated: true` with a `truncationNote`.
+
+---
+
+## 🔒 Privacy & security
+
+Cookie Vault is designed so that it *cannot* leak your data, not merely so that it
+*doesn't*.
+
+- **No network access.** An explicit Content Security Policy forbids remote scripts,
+  remote styles and any connection beyond the extension itself:
+
+  ```
+  default-src 'self'; object-src 'none'; connect-src 'self';
+  form-action 'none'; frame-ancestors 'none'; …
+  ```
+
+- **No markup injection.** Cookie values are attacker-controlled input, so the popup
+  builds its DOM exclusively with `createElement` / `textContent`. A test fails the
+  build if `innerHTML`-style APIs reappear.
+- **Minimal permissions.** The `tabs` permission was removed in v2.1.0: the
+  `http://*/*` and `https://*/*` host permissions already expose the tab URL and title
+  for web pages, so the install prompt no longer implies access to your browsing history.
+- **Safe filenames.** Export names are slugged to prevent path traversal.
+- **Sanitised output.** Values containing tabs or newlines are escaped per format so
+  they cannot corrupt a cookie jar.
+
+### Responsible use
+
+Only export cookies from accounts and systems you own or are authorised to test.
+Never share an un-redacted export, and delete exported files when you have finished
+with them.
+
+---
+
+## ⚠️ Known limitations
+
+- Exports are capped at **5,000 cookies**; the file says so when this happens.
+- **HttpOnly cookies** cannot be recreated by the JavaScript export, because browsers do
+  not allow scripts to set them. They appear as comments instead.
+- **Expired cookies** are excluded unless you tick *Include expired*.
+- Requires **Chrome / Edge 105+**. Older engines fall back to `:focus-within` styling
+  where `:has()` is unavailable, but are not officially supported.
+
+---
+
+## 📝 Changelog
+
+<details open>
+<summary><b>v2.1.0: security hardening & correctness fixes</b></summary>
+
+#### Security & permissions
+
+| # | Before | After |
+|---|---|---|
+| 1 | `tabs` permission requested only to read `url`/`title`/`favIconUrl`, which host permissions already grant. | **Removed.** The install prompt no longer implies history access. |
+| 2 | MV3's default CSP left `connect-src`, `img-src`, `form-action` and `base-uri` unrestricted. | Explicit `content_security_policy.extension_pages` added. |
+| 3 | ~178-char `description` would be rejected by the Web Store (132-char limit). | 122-char description with the same claims. |
+| 4 | No `author` or `homepage_url`. | Both added. |
+
+#### Correctness
+
+| # | Before | After |
+|---|---|---|
+| 1 | `.btn-primary` was missing a closing brace; Chrome 105+ parsed the rest of `popup.css` as nested CSS, disabling the stats grid, chips, table and toast. | Rule restored; the popup renders as designed. |
+| 2 | The message listener's `result === undefined` check could never fire on an `async` function, leaving channels open. | Synchronous `ROUTES[type]` check before the async hop. |
+| 3 | `buildJsSnippet` wrote ISO 8601 `expires`, silently turning every cookie into a session cookie. | Uses `toUTCString()` (RFC 1123). |
+| 4 | `payload.bytes` counted UTF-16 code units. | True UTF-8 bytes via `TextEncoder`. |
+| 5 | `totalFetched` reported the post-truncation count. | Pre-slice count plus `truncated: true`. |
+| 6 | `expirationDate: 0` was indistinguishable from a session cookie. | `Number.isFinite()` check; only `session: true` means session. |
+| 7 | `toIsoString()` threw on years outside 0..9999, killing the whole export. | Wrapped; returns `null`. |
+| 8 | Netscape `includeSubdomains` was inferred from a leading dot. | Uses `cookie.hostOnly`. |
+| 9 | Truncated exports gave no indication. | `TRUNCATED:` banner line / `truncationNote`. |
+| 10 | "Copy again" could re-copy a payload made under old settings. | `invalidateOutput()` on every output-affecting change and rescan. |
+| 11 | Preview read `"undefined records"`. | Both `count` and `records` returned. |
+| 12 | Expanding a row destroyed keyboard focus. | Focus restored after render. |
+| 13 | Chips and help toggle lacked ARIA state. | `aria-pressed` / `aria-expanded` maintained. |
+| 14 | `[hidden]` could be overridden by `display` rules. | `[hidden] { display: none !important; }` |
+
+#### Polish
+
+- `prefers-reduced-motion` disables hover lift and toast slide; `prefers-contrast: more` thickens borders.
+- Thin, theme-aware scrollbars on the table, preview and body.
+- Frosted `backdrop-filter` masthead with an opaque fallback.
+- `noscript` banner, `aria-live` site-host label, `role="region"` on the scrollable table.
+
+</details>
+
+<details>
+<summary><b>v2.0.0: from broken prototype to working extension</b></summary>
+
+The previous revision could not load at all, and its documentation described
+behaviour the code never had. Everything below was fixed and covered by tests.
+
+| # | Was broken | Now |
+|---|---|---|
+| 1 | `manifest.json` contained `//` comments (invalid JSON), so Chrome refused to load it. | Strict JSON, verified by the test suite. |
+| 2 | `"default_icon": "🍪"`: an emoji is not a file path. | Real PNG icons (16/32/48/128) from `tools/generate-icons.ps1`. |
+| 3 | Popup and background disagreed on the response shape, so every success was reported as a failure. | One documented `{ok, …}` / `{ok: false, error: {code, message}}` envelope, locked by tests. |
+| 4 | `content.js` shipped but was never registered. | Dead file removed. |
+| 5 | Status text written with `innerHTML` while handling attacker-controlled values. | `createElement` / `textContent` only, enforced by tests. |
+| 6 | A fictional export format no tool could import. | A real Netscape cookie jar accepted by curl, wget and yt-dlp. |
+| 7 | Every export overwrote `cookies.txt`. | Scoped, timestamped filenames. |
+| 8 | Expired cookies, duplicates and tab/newline values corrupted output. | Expired excluded by default, per-format sanitising, slugged filenames. |
+| 9 | No stats, search, filters, redaction, dark mode or keyboard support. | All added. |
+| 10 | README advertised a "deep session intrusion tool". | Documentation now matches the code. |
+
+</details>
+
+---
+
+## 🙏 Credits
+
+Originally created by **[@4mm47](https://github.com/4mm47)**.
+
+<div align="center">
+
+<sub>Built for developers, testers and security reviewers. Handle exports with care. 🍪</sub>
+
+</div>
