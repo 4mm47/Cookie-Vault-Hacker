@@ -3,13 +3,16 @@
    (a popup must never depend on the network). */
 
 :root {
+  /* palette */
   --bg: #fbf7f1;
+  --bg-veil: rgba(251, 247, 241, 0.88);
   --surface: #ffffff;
   --border: #e6ddd0;
   --text: #2b2620;
   --muted: #7c7365;
   --accent: #b4622a;
   --accent-ink: #ffffff;
+  --accent-soft: rgba(180, 98, 42, 0.12);
   --safe: #1f7a4d;
   --safe-bg: rgba(31, 122, 77, 0.12);
   --violet: #6d4fc4;
@@ -19,17 +22,27 @@
   --warn-text: #8a5b00;
   --danger: #b3261e;
   --shadow: 0 8px 24px rgba(43, 38, 32, 0.16);
+
+  /* geometry */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
+
+  color-scheme: light;
+  accent-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1b1815;
+    --bg-veil: rgba(27, 24, 21, 0.88);
     --surface: #262220;
     --border: #3b342d;
     --text: #f3ede6;
     --muted: #a99e90;
     --accent: #e0864a;
     --accent-ink: #21160d;
+    --accent-soft: rgba(224, 134, 74, 0.16);
     --safe: #52c78e;
     --safe-bg: rgba(82, 199, 142, 0.16);
     --violet: #b3a0f0;
@@ -39,11 +52,19 @@
     --warn-text: #f0c86a;
     --danger: #ff8a80;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+
+    color-scheme: dark;
   }
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* The markup toggles sections with the hidden attribute; make sure no
+   display rule (e.g. .chips { display: flex }) can resurrect them. */
+[hidden] {
+  display: none !important;
 }
 
 html,
@@ -56,18 +77,37 @@ body {
   width: 400px;
   max-height: 588px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg);
   color: var(--text);
   font: 13px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* thin, theme-aware scrollbars for the scrolling regions */
+.table-wrap,
+#previewText,
+.detail-value,
+body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
 
 .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
+  padding: 0;
   overflow: hidden;
   clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
+  border: 0;
 }
 
 /* ---------- masthead ---------- */
@@ -84,7 +124,17 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+/* Frost the sticky bar so scrolling cookies never collide with the title,
+   but keep an opaque fallback for browsers without backdrop-filter. */
+@supports (backdrop-filter: blur(6px)) {
+  .masthead {
+    background: var(--bg-veil);
+    backdrop-filter: blur(6px) saturate(1.2);
+  }
+}
+
 .logo {
+  flex: 0 0 auto;
   border-radius: 7px;
 }
 
@@ -112,7 +162,7 @@ body {
   padding: 10px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
 }
 
 .panel-title {
@@ -128,10 +178,21 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .site-line strong {
+  min-width: 0; /* lets the ellipsis actually kick in inside a flex row */
   font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-title {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -157,22 +218,28 @@ body {
   gap: 8px;
   padding: 7px 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .scope:hover {
   background: var(--bg);
 }
 
+.scope:focus-within {
+  border-color: var(--border);
+}
+
 .scope input {
+  flex: 0 0 auto;
   margin: 2px 0 0;
-  accent-color: var(--accent);
 }
 
 .scope-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .scope-text strong {
@@ -190,12 +257,20 @@ body {
   border-color: var(--accent);
 }
 
+/* Fallback for engines without :has() - keeps the checked scope legible. */
+@supports not selector(:has(*)) {
+  .scope:focus-within {
+    background: var(--bg);
+    border-color: var(--accent);
+  }
+}
+
 .warn {
   margin: 8px 0 0;
   padding: 7px 9px;
   background: var(--warn-bg);
   border: 1px solid var(--warn-border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--warn-text);
   font-size: 11.5px;
 }
@@ -219,7 +294,11 @@ input[type="search"] {
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
+}
+
+select {
+  cursor: pointer;
 }
 
 select:focus-visible,
@@ -244,8 +323,8 @@ button:focus-visible {
 }
 
 .check input {
+  flex: 0 0 auto;
   margin: 2px 0 0;
-  accent-color: var(--accent);
 }
 
 .check small {
@@ -271,16 +350,22 @@ button:focus-visible {
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   cursor: pointer;
-  transition: transform 0.08s ease, background-color 0.15s ease;
+  transition: transform 0.08s ease, background-color 0.15s ease,
+    border-color 0.15s ease, opacity 0.15s ease;
 }
 
 .btn:hover:not(:disabled) {
   transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
 }
 
 .btn:disabled {
@@ -288,9 +373,65 @@ button:focus-visible {
   cursor: progress;
 }
 
+/* was split across the file before - the background never applied */
 .btn-primary {
   flex: 1;
   color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.btn-ghost {
+  background: transparent;
+}
+
+.btn-tiny {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.btn-link {
+  padding: 0;
+  color: var(--accent);
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.btn-link:hover:not(:disabled) {
+  transform: none;
+  text-decoration-thickness: 2px;
+}
+
+/* ---------- pills ---------- */
+
+.pill {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  color: var(--safe);
+  background: var(--safe-bg);
+}
+
+.pill-warn {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
 /* ---------- stats ---------- */
 
 .stats {
@@ -304,7 +445,7 @@ button:focus-visible {
   text-align: center;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 
 .stat-value {
@@ -312,6 +453,7 @@ button:focus-visible {
   font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .stat-label {
@@ -331,6 +473,11 @@ button:focus-visible {
   letter-spacing: 0;
 }
 
+/* inline usage inside a panel title should not add vertical space */
+.panel-title .muted {
+  margin: 0;
+}
+
 /* ---------- filter chips ---------- */
 
 .chips {
@@ -343,14 +490,23 @@ button:focus-visible {
   padding: 3px 8px;
   font-family: inherit;
   font-size: 11px;
+  white-space: nowrap;
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
 }
 
-.chip.is-active {
+.chip:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.chip.is-active,
+.chip.is-active:hover {
   color: var(--accent-ink);
   background: var(--accent);
   border-color: var(--accent);
@@ -362,7 +518,13 @@ button:focus-visible {
   max-height: 210px;
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
+}
+
+/* the wrapper is focusable (tabindex="0") so keyboards can scroll it */
+.table-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 table.cookies {
@@ -374,6 +536,7 @@ table.cookies {
 table.cookies th {
   position: sticky;
   top: 0;
+  z-index: 1;
   padding: 5px 7px;
   text-align: left;
   font-size: 10px;
@@ -397,6 +560,11 @@ table.cookies tbody tr {
 
 table.cookies tbody tr:hover {
   background: var(--bg);
+}
+
+table.cookies tbody tr:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .name-cell {
@@ -463,7 +631,7 @@ table.cookies tbody tr:hover {
   white-space: pre-wrap;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .detail-meta {
@@ -481,7 +649,7 @@ table.cookies tbody tr:hover {
   color: var(--muted);
   background: var(--bg);
   border: 1px dashed var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 
 /* ---------- preview ---------- */
@@ -491,6 +659,11 @@ table.cookies tbody tr:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* keep the title vertically centred next to the action buttons */
+.preview-head .panel-title {
+  margin: 0;
 }
 
 .preview-actions {
@@ -505,9 +678,15 @@ table.cookies tbody tr:hover {
   overflow: auto;
   font-family: ui-monospace, Consolas, "Courier New", monospace;
   font-size: 11px;
+  tab-size: 2;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
+}
+
+#previewText:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* ---------- help + footer ---------- */
@@ -521,6 +700,10 @@ table.cookies tbody tr:hover {
 
 .help-list li {
   margin-bottom: 6px;
+}
+
+.help-list li:last-child {
+  margin-bottom: 0;
 }
 
 .help-list code {
@@ -543,6 +726,7 @@ table.cookies tbody tr:hover {
   right: 10px;
   bottom: 10px;
   left: 10px;
+  z-index: 20;
   padding: 8px 10px;
   font-size: 12px;
   font-weight: 500;
@@ -550,8 +734,9 @@ table.cookies tbody tr:hover {
   background: var(--surface);
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
-  border-radius: 8px;
+  border-radius: var(--radius);
   box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
   opacity: 0;
   transform: translateY(140%);
   transition: opacity 0.18s ease, transform 0.18s ease;
@@ -575,55 +760,32 @@ table.cookies tbody tr:hover {
   border-left-color: var(--warn-border);
 }
 
-  background: var(--accent);
-  border-color: var(--accent);
+/* ---------- motion & contrast preferences ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+
+  .btn:hover:not(:disabled),
+  .toast {
+    transform: none;
+  }
 }
 
-.btn-ghost {
-  background: transparent;
-}
+@media (prefers-contrast: more) {
+  :root {
+    --border: color-mix(in srgb, var(--text) 45%, transparent);
+  }
 
-.btn-tiny {
-  padding: 4px 8px;
-  font-size: 11px;
-}
-
-.btn-link {
-  padding: 0;
-  color: var(--accent);
-  background: none;
-  border: none;
-  text-decoration: underline;
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.site-title {
-  margin: 3px 0 0;
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ---------- pills ---------- */
-
-.pill {
-  flex: 0 0 auto;
-  padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--safe);
-  background: var(--safe-bg);
-}
-
-.pill-warn {
-  color: var(--warn-text);
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
+  .chip,
+  .btn,
+  .panel,
+  .stat,
+  .table-wrap {
+    border-width: 2px;
+  }
 }
